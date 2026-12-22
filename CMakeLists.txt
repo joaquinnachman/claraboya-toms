@@ -1,0 +1,81 @@
+cmake_minimum_required(VERSION 3.22)
+
+project(ClaraboyaToms VERSION 1.0.0 LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+# Runtime de Visual C++ estático: el .vst3 no necesita instalar nada extra en la PC.
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
+option(CLARABOYA_BUILD_TESTS "Compilar el programa de pruebas (solo desarrollo)" OFF)
+
+# Número de build: lo pone GitHub Actions (es el mismo de la Release "build-N"). 0 = compilación de prueba.
+set(CLARABOYA_TOMS_BUILD 0 CACHE STRING "Número de build (GitHub Actions)")
+add_compile_definitions(CLARABOYA_TOMS_VERSION="${PROJECT_VERSION}" CLARABOYA_TOMS_BUILD=${CLARABOYA_TOMS_BUILD})
+
+include(FetchContent)
+FetchContent_Declare(JUCE
+    GIT_REPOSITORY https://github.com/juce-framework/JUCE.git
+    GIT_TAG        8.0.9
+    GIT_SHALLOW    TRUE)
+FetchContent_MakeAvailable(JUCE)
+
+juce_add_binary_data(ClaraboyaTomsData
+    SOURCES
+        Resources/BebasNeue-Regular.ttf
+        Resources/Montserrat-SemiBold.ttf
+        Resources/Montserrat-Bold.ttf
+        Resources/brand/marca.png)
+
+juce_add_plugin(ClaraboyaToms
+    COMPANY_NAME              "Claraboya Estudio"
+    COMPANY_WEBSITE           "https://linktr.ee/claraboyaestudio"
+    PLUGIN_MANUFACTURER_CODE  Clby
+    PLUGIN_CODE               CTom
+    PRODUCT_NAME              "Claraboya Toms"
+    FORMATS                   VST3
+    IS_SYNTH                  FALSE
+    NEEDS_MIDI_INPUT          FALSE
+    NEEDS_MIDI_OUTPUT         FALSE
+    IS_MIDI_EFFECT            FALSE
+    COPY_PLUGIN_AFTER_BUILD   FALSE
+    VST3_CATEGORIES           Fx Dynamics
+    NEEDS_CURL                TRUE
+    ICON_BIG                  Resources/brand/icono-1024.png
+    ICON_SMALL                Resources/brand/icono-chico-256.png
+    BUNDLE_ID                 ar.claraboya.toms)
+
+set(TOMS_SOURCES Source/PluginProcessor.cpp Source/PluginEditor.cpp Source/Updater.cpp)
+
+target_sources(ClaraboyaToms PRIVATE ${TOMS_SOURCES})
+target_include_directories(ClaraboyaToms PRIVATE Source)
+target_compile_definitions(ClaraboyaToms PUBLIC
+    JUCE_WEB_BROWSER=0 JUCE_USE_CURL=1 JUCE_VST3_CAN_REPLACE_VST2=0 JUCE_DISPLAY_SPLASH_SCREEN=0)
+target_link_libraries(ClaraboyaToms
+    PRIVATE
+        ClaraboyaTomsData
+        juce::juce_audio_utils
+        juce::juce_cryptography
+    PUBLIC
+        juce::juce_recommended_config_flags
+        juce::juce_recommended_lto_flags
+        juce::juce_recommended_warning_flags)
+
+# Textos con tildes: MSVC tiene que leer el código como UTF-8.
+target_compile_options(ClaraboyaToms PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
+
+if(CLARABOYA_BUILD_TESTS)
+    juce_add_console_app(ClaraboyaTomsTests PRODUCT_NAME "ClaraboyaTomsTests" NEEDS_CURL TRUE)
+    target_sources(ClaraboyaTomsTests PRIVATE ${TOMS_SOURCES} Tests/TestMain.cpp)
+    target_include_directories(ClaraboyaTomsTests PRIVATE Source)
+    target_compile_options(ClaraboyaTomsTests PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
+    target_compile_definitions(ClaraboyaTomsTests PRIVATE
+        JUCE_WEB_BROWSER=0 JUCE_USE_CURL=1 JUCE_STANDALONE_APPLICATION=1 JUCE_MODAL_LOOPS_PERMITTED=1)
+    target_link_libraries(ClaraboyaTomsTests PRIVATE
+        ClaraboyaTomsData
+        juce::juce_audio_utils
+        juce::juce_audio_formats
+        juce::juce_cryptography
+        juce::juce_recommended_config_flags)
+endif()

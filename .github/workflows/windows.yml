@@ -1,0 +1,84 @@
+name: Compilar para Windows
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Versión
+        shell: pwsh
+        run: |
+          $v = (Select-String -Path CMakeLists.txt -Pattern 'project\(ClaraboyaToms VERSION ([0-9.]+)').Matches[0].Groups[1].Value
+          "VERSION=$v" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      # El número de build queda grabado en el plugin: así sabe si hay una Release más nueva.
+      - name: Configurar
+        run: cmake -B build -A x64 -DCLARABOYA_TOMS_BUILD=${{ github.run_number }} -DCLARABOYA_BUILD_TESTS=ON
+
+      - name: Compilar el VST3 y las pruebas
+        run: cmake --build build --config Release --target ClaraboyaToms_VST3 ClaraboyaTomsTests
+
+      # Si fallan, no se publica.
+      - name: Pruebas
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem -Recurse build -Filter ClaraboyaTomsTests.exe | Select-Object -First 1
+          & $exe.FullName captura.png | Out-Host
+          exit $LASTEXITCODE
+
+      # pluginval abre el plugin como lo haría un DAW y lo exige.
+      - name: Validar el VST3
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_Windows.zip -OutFile pv.zip
+          Expand-Archive pv.zip pv
+          $p = (Resolve-Path "build\ClaraboyaToms_artefacts\Release\VST3\Claraboya Toms.vst3").Path
+          New-Item -ItemType Directory -Force pvlog | Out-Null
+          $r = Start-Process pv\pluginval.exe -ArgumentList "--strictness-level 8 --validate-in-process --output-dir pvlog --validate `"$p`"" -Wait -PassThru
+          Get-ChildItem pvlog -File | Get-Content | Select-Object -Last 40
+          exit $r.ExitCode
+
+      - name: Armar el instalador
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+          & $iscc /Qp "/DAppVersion=$env:VERSION" "/DBuildNumber=${{ github.run_number }}" installer\ClaraboyaToms.iss
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Subir el resultado
+        uses: actions/upload-artifact@v4
+        with:
+          name: ClaraboyaToms-Windows
+          path: |
+            build/ClaraboyaToms_artefacts/Release/VST3/
+            salida/ClaraboyaToms-Instalador.exe
+            captura.png
+
+      # Solo desde main: queda publicada como Release y el plugin avisa que hay versión nueva.
+      - name: Publicar en Releases
+        if: github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          prev=$(gh release view --json tagName --jq .tagName 2>/dev/null || true)
+          if [ -n "$prev" ] && git rev-parse -q --verify "refs/tags/$prev^{commit}" >/dev/null; then
+            cambios=$(git log --no-merges --format='- %s' "$prev..HEAD")
+          else
+            cambios="- Primera versión"
+          fi
+          [ -z "$cambios" ] && cambios="- Mejoras internas"
+          printf 'Plugin VST3 para Cubase (Windows). Para instalar o actualizar: ClaraboyaToms-Instalador.exe.\n\nNovedades:\n%s\n' "$cambios" > notas.md
+          gh release create "build-${{ github.run_number }}" salida/ClaraboyaToms-Instalador.exe --latest \
+            --target "${{ github.sha }}" --title "Claraboya Toms ${VERSION} · build ${{ github.run_number }}" --notes-file notas.md
